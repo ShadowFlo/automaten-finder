@@ -12,8 +12,8 @@
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="vendor/leaflet.css">
-<link rel="stylesheet" href="style.css?v=5">
-<script src="look.js?v=5"></script>
+<link rel="stylesheet" href="style.css?v=6">
+<script src="look.js?v=6"></script>
 </head>
 <body>
 <div id="map" aria-label="Karte"></div>
@@ -30,6 +30,7 @@
     <button type="button" data-filter="card" aria-pressed="false">Karte</button>
     <button type="button" data-filter="cash" aria-pressed="false">Bargeld</button>
     <button type="button" data-filter="works" aria-pressed="false">Geht</button>
+    <select id="brand" aria-label="Nach Marke filtern"></select>
   </div>
   <ul id="list"></ul>
   <button type="button" id="info">Info und Impressum</button>
@@ -41,7 +42,9 @@
   <button type="button" id="add" aria-label="Automat eintragen"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></button>
 </div>
 <section id="sheet" hidden></section>
+<dialog id="viewer" aria-label="Foto vom Automaten"></dialog>
+<input type="file" id="photofile" accept="image/*" hidden>
 <script src="vendor/leaflet.js"></script>
-<script src="app.js?v=5"></script>
+<script src="app.js?v=6"></script>
 </body>
 </html>
