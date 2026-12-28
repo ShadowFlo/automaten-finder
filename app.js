@@ -303,6 +303,8 @@ function cardView(m) {
     h('a', { className: 'wide go', href: routeUrl(m), target: '_blank', rel: 'noopener' }, 'Route starten'),
     button('wide gone', ALERT, 'Gibt es nicht mehr', () => markGone(m)));
 }
+const fitPopup = () => { popup.options.maxHeight = Math.max(260, map.getContainer().clientHeight - 170); };
+map.on('resize', () => { fitPopup(); drawPopup(); });
 function drawPopup() {
   if (selected == null) return;
   const m = find(selected);
@@ -514,7 +516,7 @@ function open(id) {
   if (map.getZoom() < 14 || !map.getBounds().contains(m)) map.setView(m, Math.max(map.getZoom(), 15), { animate: false });
   nameMachine(osm.get(id) ?? m);
   loadPhoto(id);
-  popup.options.maxHeight = Math.max(260, map.getSize().y - 170);
+  fitPopup();
   popup.setLatLng(m).setContent(cardView(m)).openOn(map);
   select(id);
 }
