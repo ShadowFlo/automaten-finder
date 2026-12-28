@@ -133,8 +133,22 @@ if (!deviceKey) {
   deviceKey = [...crypto.getRandomValues(new Uint8Array(24))].map((b) => b.toString(16).padStart(2, '0')).join('');
   store.write('af.key', deviceKey);
 }
-function rpc(name, args) {
-  return fetchJson(`${CONFIG.dbUrl}/rest/v1/rpc/${name}`, { method: 'POST', headers: { apikey: CONFIG.dbKey, 'Content-Type': 'application/json' }, body: JSON.stringify(args) }, 12000);
+// Geteilte Einträge sieht nur, wer einmal den Einladungscode eingegeben hat. Geprüft wird das in der Datenbank.
+let locked = false;
+async function rpc(name, args) {
+  const ctl = new AbortController(), timer = setTimeout(() => ctl.abort(), 12000);
+  try {
+    const res = await fetch(`${CONFIG.dbUrl}/rest/v1/rpc/${name}`, { method: 'POST', signal: ctl.signal, headers: { apikey: CONFIG.dbKey, 'Content-Type': 'application/json' }, body: JSON.stringify(args) });
+    const data = await res.json();
+    if (res.ok) return data;
+    if (data?.message === 'no access') locked = true;
+    throw new Error(data?.message || 'HTTP ' + res.status);
+  } finally { clearTimeout(timer); }
+}
+async function join(code) {
+  if (!await rpc('af_join', { p_code: code, p_key: deviceKey })) return false;
+  locked = false; await loadShared();
+  return true;
 }
 async function loadShared() {
   if (!DB) return;
@@ -146,8 +160,8 @@ async function loadShared() {
     for (const m of data.machines) shared.set(m.id, m);
     sharedMarks = Object.fromEntries(data.marks.map((k) => [k.id, k]));
     sharedGone = new Set(data.gone);
-    sharedError = false;
-  } catch { if (run !== sharedRun) return; sharedError = true; }
+    sharedError = false; locked = false;
+  } catch { if (run !== sharedRun) return; sharedError = !locked; }
   render();
 }
 async function shareMachine(m) {
@@ -264,6 +278,7 @@ function drawList() {
 function drawStatus() {
   const line = (text, action, run) => h('p', {}, text, action && h('button', { type: 'button', onclick: run }, action));
   const next = view !== 'map' ? '' : sharing ? line('Einträge werden geteilt …')
+    : locked ? line('Automaten von anderen siehst du mit Code.', 'Code eingeben', openCode)
     : DB && own.length ? line(own.length === 1 ? '1 Eintrag ist nur auf diesem Gerät.' : `${own.length} Einträge sind nur auf diesem Gerät.`, 'Für alle teilen', shareLocal)
     : sharedError ? line('Einträge anderer nicht geladen.', 'Erneut versuchen', loadShared) : load === 'error' ? line('Automaten nicht geladen.', 'Erneut versuchen', () => loadMachines(true)) : load === 'far' ? line('Zoome näher heran, um Automaten zu sehen.') : load === 'loading' ? line('Automaten werden geladen …') : '';
   $('status').replaceChildren(next);
@@ -286,7 +301,7 @@ function addView() {
     let id = m.id, text = 'Gespeichert auf diesem Gerät.';
     if (DB) {
       button.disabled = true; button.textContent = 'Wird gespeichert …';
-      try { id = await shareMachine(m); text = 'Gespeichert, für alle sichtbar.'; } catch { text = 'Keine Verbindung. Vorerst nur auf diesem Gerät gespeichert.'; }
+      try { id = await shareMachine(m); text = 'Gespeichert, für alle mit Code sichtbar.'; } catch { text = 'Keine Verbindung. Vorerst nur auf diesem Gerät gespeichert.'; }
     }
     if (id === m.id) {
       if (!store.write('af.own', [...own, m])) { button.disabled = false; button.textContent = 'Speichern'; fail('Speichern ging nicht. Dein Browser erlaubt hier keinen Speicher.'); return; }
@@ -303,7 +318,7 @@ function addView() {
 function infoView() {
   return [head('Automaten Finder', 'Ab 18 Jahren. Bankkarte oder Ausweis für die Altersprüfung mitnehmen.'), h('dl', {}, [
     ['Impressum', CONFIG.impressum],
-    ['Datenschutz', `Verantwortlich: ${CONFIG.datenschutzKontakt}. Dein Standort wird im Browser verarbeitet. Kartenausschnitt, Suchbegriffe und abgefragte Orte gehen an OpenStreetMap-Dienste (Kartenbilder, Overpass, Nominatim). „Route“ öffnet Google Maps. ${DB ? 'Eingetragene Automaten und Statusangaben werden bei Supabase gespeichert und sind für alle sichtbar. Dazu speichern wir eine zufällige Gerätekennung, keinen Namen.' : 'Eigene Einträge und Meldungen bleiben auf diesem Gerät.'}`],
+    ['Datenschutz', `Verantwortlich: ${CONFIG.datenschutzKontakt}. Dein Standort wird im Browser verarbeitet. Kartenausschnitt, Suchbegriffe und abgefragte Orte gehen an OpenStreetMap-Dienste (Kartenbilder, Overpass, Nominatim). „Route“ öffnet Google Maps. ${DB ? 'Eingetragene Automaten und Statusangaben werden bei Supabase gespeichert und sind für alle sichtbar, die den Einladungscode haben. Dazu speichern wir eine zufällige Gerätekennung, keinen Namen.' : 'Eigene Einträge und Meldungen bleiben auf diesem Gerät.'}`],
     ['Daten', '© OpenStreetMap-Mitwirkende, Lizenz ODbL']].flatMap(([k, v]) => [h('dt', {}, k), h('dd', {}, v)]))];
 }
 function settingsView() {
@@ -322,7 +337,26 @@ function settingsView() {
     h('label', { className: 'own' }, 'Eigene Farbe', picker),
     h('button', { type: 'button', className: 'wide alt', onclick: () => { view = 'info'; render(); } }, 'Info und Impressum')];
 }
-const views = { add: addView, info: infoView, settings: settingsView };
+function codeView() {
+  const error = h('p', { className: 'bad', role: 'alert', hidden: true });
+  const button = h('button', { type: 'submit', className: 'wide go' }, 'Weiter');
+  return [head('Einladungscode', 'Du brauchst ihn nur einmal auf diesem Gerät.'), h('form', { className: 'sheetform', onsubmit: async (e) => {
+    e.preventDefault();
+    const code = new FormData(e.target).get('code').trim();
+    error.hidden = true;
+    if (!code) { error.textContent = 'Gib den Code ein.'; error.hidden = false; return; }
+    button.disabled = true;
+    try {
+      if (await join(code)) { closeSheet(); toast('Willkommen! Du siehst jetzt alle eingetragenen Automaten.'); return; }
+      error.textContent = 'Dieser Code stimmt nicht.';
+    } catch { error.textContent = 'Keine Verbindung. Versuche es noch einmal.'; }
+    error.hidden = false; button.disabled = false;
+  } },
+    h('label', {}, 'Code', h('input', { id: 'code', name: 'code', type: 'text', maxLength: 20, autocomplete: 'off', autocapitalize: 'characters', spellcheck: false })),
+    h('p', {}, 'Mit dem Code siehst du die Automaten, die andere eingetragen haben, und kannst selbst welche eintragen oder ändern.'),
+    error, button)];
+}
+const views = { code: codeView, add: addView, info: infoView, settings: settingsView };
 let drawn = 'map';
 function render() {
   drawPins(); drawPopup(); drawList(); drawStatus();
@@ -372,12 +406,13 @@ function saveMarks(next) {
 }
 const onlyLocal = (id) => id.startsWith('own/');
 async function toggle(m) {
+  if (locked && !onlyLocal(m.id)) { openCode(); return; }
   const ok = !m.works;
   // Kurz vor die Angabe anderer stellen, auch wenn die Uhr dieses Geräts nachgeht.
   const at = new Date(Math.max(Date.now(), sharedMarks[m.id] ? new Date(sharedMarks[m.id].at).getTime() + 1 : 0)).toISOString();
   if (!saveMarks({ ...marks, [m.id]: { ok, at } }) || !DB || onlyLocal(m.id)) return;
   try {
-    const saved = await rpc('af_mark', { p_id: m.id, p_lat: m.lat, p_lng: m.lng, p_works: ok });
+    const saved = await rpc('af_mark', { p_id: m.id, p_lat: m.lat, p_lng: m.lng, p_works: ok, p_key: deviceKey });
     if (marks[m.id]?.at !== at) return;
     sharedRun++;
     sharedMarks = { ...sharedMarks, [m.id]: { ok, at: saved } };
@@ -385,6 +420,7 @@ async function toggle(m) {
   } catch { toast('Keine Verbindung. Die Änderung gilt nur auf diesem Gerät.'); }
 }
 function markGone(m) {
+  if (locked && !onlyLocal(m.id)) { openCode(); return; }
   if (!store.write('af.hidden', [...hidden, m.id])) { toast('Speichern ging nicht. Dein Browser erlaubt hier keinen Speicher.'); return; }
   hidden = [...hidden, m.id]; render();
   const report = (gone) => DB && !onlyLocal(m.id) ? rpc('af_gone', { p_id: m.id, p_lat: m.lat, p_lng: m.lng, p_gone: gone, p_key: deviceKey }).then(() => true, () => false) : Promise.resolve(true);
@@ -418,9 +454,11 @@ function placeDraft(latlng) {
 }
 function clearDraft() { draft?.remove(); draft = null; }
 function startAdd() {
+  if (locked) { openCode(); return; }
   map.closePopup(popup); listOpen = false; view = 'add'; render();
   moveTo(origin(), Math.max(map.getZoom(), me ? 16 : 0));
 }
+function openCode() { map.closePopup(popup); listOpen = false; view = 'code'; render(); }
 function openSettings() { map.closePopup(popup); listOpen = false; view = 'settings'; render(); }
 
 /* ---------- Standort ---------- */
@@ -474,6 +512,15 @@ addEventListener('online', () => { if (load === 'error') loadMachines(true); loa
 // Neue Einträge anderer kommen auch ohne Verschieben der Karte an.
 setInterval(() => { if (!document.hidden && view === 'map') loadShared(); }, 60000);
 document.addEventListener('visibilitychange', () => { if (!document.hidden) loadShared(); });
+// Einladungslink: …/#code=ABCD2345. Der Code verschwindet danach aus der Adresszeile.
+async function start() {
+  const code = new URLSearchParams(location.hash.slice(1)).get('code');
+  if (code && DB) {
+    history.replaceState(null, '', location.pathname + location.search);
+    try { if (await join(code)) { toast('Willkommen! Du siehst jetzt alle eingetragenen Automaten.'); return; } toast('Der Code im Link stimmt nicht.'); } catch { toast('Der Code konnte nicht geprüft werden. Öffne den Link noch einmal.'); }
+  }
+  loadShared();
+}
 loadMachines();
-loadShared();
+start();
 locate(false);
