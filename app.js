@@ -742,6 +742,22 @@ addEventListener('online', () => { if (load === 'error') loadMachines(true); loa
 // Neue Einträge anderer kommen auch ohne Verschieben der Karte an.
 setInterval(() => { if (!document.hidden && view === 'map') loadShared(); }, 60000);
 document.addEventListener('visibilitychange', () => { if (!document.hidden) loadShared(); });
+// Neue Version holen: Vom Startbildschirm geöffnet bleibt die App sonst oft tagelang auf dem alten Stand.
+const version = document.querySelector('script[src^="app.js"]').getAttribute('src');
+let checkedAt = Date.now();
+async function checkUpdate() {
+  if (document.hidden || Date.now() - checkedAt < 60000) return;
+  checkedAt = Date.now();
+  try {
+    const res = await fetch(location.pathname, { cache: 'no-store' }), next = res.ok && (await res.text()).match(/app\.js\?v=\d+/)?.[0];
+    if (!next || next === version || sessionStorage.getItem('af.update') === next) return;
+    // Nicht mitten in einer Eingabe neu laden, dann beim nächsten Mal.
+    if (view !== 'map' || selected != null || listOpen || sharing || $('viewer').open || $('toast').hasChildNodes()) return;
+    sessionStorage.setItem('af.update', next); location.reload();
+  } catch { /* offline: später noch einmal */ }
+}
+setInterval(checkUpdate, 90000);
+document.addEventListener('visibilitychange', checkUpdate);
 // Links: …/#code=ABCD2345 lädt ein, …/#m=node/1&at=52.1,8.6 zeigt einen Automaten. Beides verschwindet danach aus der Adresszeile.
 async function start() {
   const p = new URLSearchParams(location.hash.slice(1)), code = p.get('code'), id = p.get('m'), [lat, lng] = (p.get('at') ?? '').split(',').map(Number);
