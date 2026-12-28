@@ -30,5 +30,6 @@ const Look = {
     try { localStorage.setItem(this.key, JSON.stringify(look)); return true; } catch { return false; }
   }
 };
+if (/SamsungBrowser/.test(navigator.userAgent)) document.documentElement.dataset.samsung = '';
 Look.apply(Look.read());
 matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => Look.apply(Look.read()));
