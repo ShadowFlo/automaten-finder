@@ -8,8 +8,8 @@ const CONFIG = {
   nominatim: 'https://nominatim.openstreetmap.org',
   minZoom: 12,
   // Gemeinsame Datenbank (Supabase). Leer: Einträge bleiben auf dem Gerät. Der Schlüssel ist der öffentliche "publishable key".
-  dbUrl: '',
-  dbKey: ''
+  dbUrl: 'https://rnzrpengbevzxqeyexgp.supabase.co',
+  dbKey: 'sb_publishable_gRAvNh-6n7sPYgFpR4PFxA_BSLax3KD'
 };
 
 const $ = (id) => document.getElementById(id);
