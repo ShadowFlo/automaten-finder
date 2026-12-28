@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#D97706">
+<meta name="description" content="Zigarettenautomaten in deiner Nähe finden. Ab 18 Jahren.">
+<title>Automaten Finder</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="vendor/leaflet.css">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div id="map" aria-label="Karte"></div>
+<header id="top"><h1><span aria-hidden="true">🚬</span> Automaten Finder</h1><p>Finde Zigarettenautomaten in deiner Nähe</p></header>
+<div id="status" role="status"></div>
+<section id="panel" aria-label="Automaten in der Nähe" hidden>
+  <div id="panelhead"><h2>Automaten in der Nähe</h2><p id="count"></p></div>
+  <form id="search" role="search">
+    <input id="q" type="search" aria-label="Ort oder Straße suchen" placeholder="Ort oder Straße suchen" enterkeyhint="search" autocomplete="off">
+    <button type="submit" aria-label="Suchen"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M16 16l5 5"/></svg></button>
+  </form>
+  <div id="chips" role="group" aria-label="Filter">
+    <button type="button" data-filter="card" aria-pressed="false">Karte</button>
+    <button type="button" data-filter="cash" aria-pressed="false">Bargeld</button>
+    <button type="button" data-filter="works" aria-pressed="false">Geht</button>
+  </div>
+  <ul id="list"></ul>
+  <button type="button" id="info">Info und Impressum</button>
+</section>
+<div id="toast" role="status"></div>
+<div id="fabs">
+  <button type="button" id="listbtn" aria-label="Liste öffnen" aria-expanded="false" aria-controls="panel"></button>
+  <button type="button" id="locate" aria-label="Zu meinem Standort"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="7"/><path d="M12 2v5M12 17v5M2 12h5M17 12h5"/></svg></button>
+  <button type="button" id="add" aria-label="Automat eintragen"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></button>
+</div>
+<section id="sheet" hidden></section>
+<script src="vendor/leaflet.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

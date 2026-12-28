@@ -1,0 +1,9 @@
+# Automaten Finder
+
+Web-App ohne Installation und ohne Build-Schritt. Den ganzen Ordner auf einen Webspace mit HTTPS legen, `index.html` ist die Startseite.
+Per Doppelklick auf die Datei funktioniert sie nicht richtig, weil Standort und Kartenbilder eine echte Webadresse brauchen.
+
+- Vor der Veröffentlichung oben in `app.js` Impressum und Datenschutzkontakt eintragen.
+- Automaten kommen live aus OpenStreetMap (Overpass), Adressen und Suche aus Nominatim.
+- Eigene Einträge und „Geht nicht“-Angaben liegen nur im Browser des jeweiligen Geräts.
+- Die öffentlichen OpenStreetMap-Dienste sind für kleine Nutzerzahlen gedacht. Bei vielen Nutzern einen eigenen Kartenanbieter in `CONFIG` eintragen.
