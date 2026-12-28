@@ -9,11 +9,13 @@
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="vendor/leaflet.css">
-<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="style.css?v=2">
+<script src="look.js?v=2"></script>
 </head>
 <body>
 <div id="map" aria-label="Karte"></div>
 <header id="top"><h1><span aria-hidden="true">🚬</span> Automaten Finder</h1><p>Finde Zigarettenautomaten in deiner Nähe</p></header>
+<button type="button" id="gear" aria-label="Einstellungen"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.2"/><path d="M12 2.8v3M12 18.2v3M2.8 12h3M18.2 12h3M5.5 5.5l2.1 2.1M16.4 16.4l2.1 2.1M5.5 18.5l2.1-2.1M16.4 7.6l2.1-2.1"/><circle cx="12" cy="12" r="6.5"/></svg></button>
 <div id="status" role="status"></div>
 <section id="panel" aria-label="Automaten in der Nähe" hidden>
   <div id="panelhead"><h2>Automaten in der Nähe</h2><p id="count"></p></div>
@@ -37,6 +39,6 @@
 </div>
 <section id="sheet" hidden></section>
 <script src="vendor/leaflet.js"></script>
-<script src="app.js"></script>
+<script src="app.js?v=2"></script>
 </body>
 </html>

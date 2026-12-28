@@ -6,7 +6,10 @@ const CONFIG = {
   tiles: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
   overpass: ['https://overpass-api.de/api/interpreter', 'https://overpass.private.coffee/api/interpreter'],
   nominatim: 'https://nominatim.openstreetmap.org',
-  minZoom: 12
+  minZoom: 12,
+  // Gemeinsame Datenbank (Supabase). Leer: Einträge bleiben auf dem Gerät. Der Schlüssel ist der öffentliche "publishable key".
+  dbUrl: '',
+  dbKey: ''
 };
 
 const $ = (id) => document.getElementById(id);
@@ -39,6 +42,7 @@ const ALERT = '<path d="M12 4L2.5 20h19ZM12 10v4M12 17v.1"/>';
 const LIST = '<path d="M8 6h12M8 12h12M8 18h12M4 6v.1M4 12v.1M4 18v.1"/>';
 const CLOSE = '<path d="M6 6l12 12M18 6L6 18"/>';
 const PIN = '<svg viewBox="0 0 40 48" aria-hidden="true"><path class="p" d="M20 46C13 37 3 29 3 19a17 17 0 0 1 34 0c0 10-10 18-17 27Z"/><rect x="11" y="12" width="18" height="13" rx="2"/><path d="M15 16v5M18.5 16v5M22 16v5M25.5 16v5"/></svg>';
+const PIN_NO = PIN.replace(/<rect.*(?=<\/svg>)/, '<path stroke-width="3.5" d="M14 13l12 12M26 13L14 25"/>');
 
 /* ---------- Speicher auf diesem Gerät ---------- */
 const store = {
@@ -48,6 +52,7 @@ const store = {
 let own = store.read('af.own', []);
 let marks = store.read('af.marks', {});
 const names = store.read('af.names', {});
+let hidden = store.read('af.hidden', []);
 
 /* ---------- Zustand ---------- */
 const osm = new Map();
@@ -118,6 +123,55 @@ async function loadMachines(force) {
   load = 'error'; render();
 }
 
+/* ---------- Gemeinsame Datenbank ---------- */
+const DB = !!(CONFIG.dbUrl && CONFIG.dbKey);
+const shared = new Map();
+let sharedMarks = {}, sharedGone = new Set(), sharedError = false, sharedRun = 0;
+// Zufälliger Schlüssel dieses Geräts, damit nur du deine Einträge wieder löschen kannst.
+let deviceKey = store.read('af.key', '');
+if (!deviceKey) {
+  deviceKey = [...crypto.getRandomValues(new Uint8Array(24))].map((b) => b.toString(16).padStart(2, '0')).join('');
+  store.write('af.key', deviceKey);
+}
+function rpc(name, args) {
+  return fetchJson(`${CONFIG.dbUrl}/rest/v1/rpc/${name}`, { method: 'POST', headers: { apikey: CONFIG.dbKey, 'Content-Type': 'application/json' }, body: JSON.stringify(args) }, 12000);
+}
+async function loadShared() {
+  if (!DB) return;
+  const run = ++sharedRun, b = map.getBounds().pad(0.4);
+  try {
+    const data = await rpc('af_area', { p_south: b.getSouth(), p_west: b.getWest(), p_north: b.getNorth(), p_east: b.getEast(), p_key: deviceKey });
+    if (run !== sharedRun) return;
+    shared.clear();
+    for (const m of data.machines) shared.set(m.id, m);
+    sharedMarks = Object.fromEntries(data.marks.map((k) => [k.id, k]));
+    sharedGone = new Set(data.gone);
+    sharedError = false;
+  } catch { if (run !== sharedRun) return; sharedError = true; }
+  render();
+}
+async function shareMachine(m) {
+  const { id, at } = await rpc('af_add', { p_lat: m.lat, p_lng: m.lng, p_address: m.address, p_note: m.note, p_card: m.card, p_cash: m.cash, p_key: deviceKey });
+  sharedRun++;
+  shared.set(id, { ...m, id, at, own: true });
+  if (names[m.id]) { names[id] = names[m.id]; store.write('af.names', names); }
+  return id;
+}
+let sharing = false;
+async function shareLocal() {
+  if (sharing) return;
+  sharing = true; render();
+  let done = 0, failed = false;
+  for (const m of [...own]) {
+    try {
+      await shareMachine(m); done++;
+      own = own.filter((o) => o.id !== m.id); store.write('af.own', own);
+    } catch { failed = true; break; }
+  }
+  sharing = false; render();
+  toast(failed ? 'Teilen hat gerade nicht geklappt. Versuche es später noch einmal.' : done === 1 ? 'Dein Eintrag ist jetzt für alle sichtbar.' : `${done} Einträge sind jetzt für alle sichtbar.`);
+}
+
 /* ---------- Adressen: höchstens eine Anfrage pro Sekunde ---------- */
 let queue = Promise.resolve(), lastCall = 0;
 function nominatim(path, params) {
@@ -154,16 +208,18 @@ function origin() { return nearMe() ? me : map.getCenter(); }
 const day = (iso) => { const d = new Date(iso); return isNaN(d) ? '' : d.toLocaleDateString('de-DE', { day: 'numeric', month: 'numeric', year: '2-digit' }); };
 const distText = (m) => m < 1000 ? Math.max(10, Math.round(m / 10) * 10) + ' m' : (m / 1000).toLocaleString('de-DE', { maximumFractionDigits: 1 }) + ' km';
 function describe(m) {
-  const meters = map.distance(origin(), m), mark = marks[m.id];
+  const meters = map.distance(origin(), m), local = marks[m.id], all = sharedMarks[m.id];
+  // Es zählt die neueste Angabe, egal ob von diesem Gerät oder von anderen.
+  const mark = local && (!all || new Date(local.at) >= new Date(all.at)) ? local : all;
   const checked = mark ? day(mark.at) : m.checked ? day(m.checked) : '';
-  return { ...m, meters, works: mark ? mark.ok : !m.gone, removed: !!mark?.gone, checked, name: m.address || names[m.id] || 'Zigarettenautomat', dist: distText(meters) };
+  return { ...m, meters, works: mark ? mark.ok : !m.gone, removed: !!local?.gone || hidden.includes(m.id) || sharedGone.has(m.id), checked, name: m.address || names[m.id] || 'Zigarettenautomat', dist: distText(meters) };
 }
 function machines() {
-  return [...own, ...osm.values()]
+  return [...own, ...shared.values(), ...osm.values()]
     .filter((m) => (!filters.card || m.card) && (!filters.cash || m.cash))
     .map(describe).filter((m) => !m.removed && (!filters.works || m.works)).sort((a, b) => a.meters - b.meters);
 }
-function find(id) { const m = own.find((o) => o.id === id) ?? osm.get(id); return m && describe(m); }
+function find(id) { const m = own.find((o) => o.id === id) ?? shared.get(id) ?? osm.get(id); return m && describe(m); }
 const routeUrl = (m) => `https://www.google.com/maps/dir/?api=1&destination=${m.lat},${m.lng}&travelmode=walking`;
 
 /* ---------- Ansichten ---------- */
@@ -207,7 +263,9 @@ function drawList() {
 }
 function drawStatus() {
   const line = (text, action, run) => h('p', {}, text, action && h('button', { type: 'button', onclick: run }, action));
-  const next = view !== 'map' ? '' : load === 'error' ? line('Automaten nicht geladen.', 'Erneut versuchen', () => loadMachines(true)) : load === 'far' ? line('Zoome näher heran, um Automaten zu sehen.') : load === 'loading' ? line('Automaten werden geladen …') : '';
+  const next = view !== 'map' ? '' : sharing ? line('Einträge werden geteilt …')
+    : DB && own.length ? line(own.length === 1 ? '1 Eintrag ist nur auf diesem Gerät.' : `${own.length} Einträge sind nur auf diesem Gerät.`, 'Für alle teilen', shareLocal)
+    : sharedError ? line('Einträge anderer nicht geladen.', 'Erneut versuchen', loadShared) : load === 'error' ? line('Automaten nicht geladen.', 'Erneut versuchen', () => loadMachines(true)) : load === 'far' ? line('Zoome näher heran, um Automaten zu sehen.') : load === 'loading' ? line('Automaten werden geladen …') : '';
   $('status').replaceChildren(next);
 }
 function head(title, sub) {
@@ -217,18 +275,26 @@ function addView() {
   const error = h('p', { id: 'adderror', className: 'bad', role: 'alert', hidden: true });
   const fail = (text) => { error.textContent = text; error.hidden = false; };
   const box = (name, text, checked) => h('label', { className: 'pick' }, h('input', { type: 'checkbox', name, checked, onchange: () => { error.hidden = true; } }), text);
-  return [head('Neuer Automat', 'Tippe auf die Karte, wo der Automat steht.'), h('form', { className: 'sheetform', onsubmit: (e) => {
+  return [head('Neuer Automat', 'Tippe auf die Karte, wo der Automat steht.'), h('form', { className: 'sheetform', onsubmit: async (e) => {
     e.preventDefault();
     const f = new FormData(e.target);
     if (!draft) { fail('Setze zuerst den Marker auf der Karte.'); return; }
     if (!f.has('card') && !f.has('cash')) { fail('Wähle mindestens eine Zahlungsart.'); return; }
     const at = draft.getLatLng();
     const m = { id: 'own/' + Date.now(), own: true, at: new Date().toISOString(), lat: at.lat, lng: at.lng, address: f.get('address').trim(), card: f.has('card'), cash: f.has('cash'), note: f.get('note').trim() };
-    if (!store.write('af.own', [...own, m])) { toast('Speichern ging nicht. Dein Browser erlaubt hier keinen Speicher.'); return; }
-    own = [...own, m];
-    view = 'map'; resetFilters(); open(m.id); toast('Gespeichert auf diesem Gerät.');
+    const button = e.target.querySelector('[type=submit]');
+    let id = m.id, text = 'Gespeichert auf diesem Gerät.';
+    if (DB) {
+      button.disabled = true; button.textContent = 'Wird gespeichert …';
+      try { id = await shareMachine(m); text = 'Gespeichert, für alle sichtbar.'; } catch { text = 'Keine Verbindung. Vorerst nur auf diesem Gerät gespeichert.'; }
+    }
+    if (id === m.id) {
+      if (!store.write('af.own', [...own, m])) { button.disabled = false; button.textContent = 'Speichern'; fail('Speichern ging nicht. Dein Browser erlaubt hier keinen Speicher.'); return; }
+      own = [...own, m];
+    }
+    view = 'map'; resetFilters(); open(id); toast(text);
   } },
-me && h('button', { type: 'button', className: 'wide alt', onclick: () => { placeDraft(me); moveTo(me, Math.max(map.getZoom(), 17)); } }, 'Marker an meinen Standort setzen'),
+    me && h('button', { type: 'button', className: 'wide alt', onclick: () => { placeDraft(me); moveTo(me, Math.max(map.getZoom(), 17)); } }, 'Marker an meinen Standort setzen'),
     h('div', { className: 'two', role: 'group', ariaLabel: 'Zahlung' }, box('card', 'Karte', true), box('cash', 'Bargeld', false)),
     h('label', {}, 'Adresse (nur wenn du sie weißt)', h('input', { id: 'address', name: 'address', type: 'text', maxLength: 120, autocomplete: 'off', placeholder: 'Straße und Hausnummer' })),
     h('label', {}, 'Hinweis (freiwillig)', h('input', { name: 'note', type: 'text', maxLength: 200, autocomplete: 'off', placeholder: 'z. B. neben dem Kiosk' })),
@@ -237,17 +303,33 @@ me && h('button', { type: 'button', className: 'wide alt', onclick: () => { plac
 function infoView() {
   return [head('Automaten Finder', 'Ab 18 Jahren. Bankkarte oder Ausweis für die Altersprüfung mitnehmen.'), h('dl', {}, [
     ['Impressum', CONFIG.impressum],
-    ['Datenschutz', `Verantwortlich: ${CONFIG.datenschutzKontakt}. Dein Standort wird im Browser verarbeitet. Kartenausschnitt, Suchbegriffe und abgefragte Orte gehen an OpenStreetMap-Dienste (Kartenbilder, Overpass, Nominatim). „Route“ öffnet Google Maps. Eigene Einträge und Meldungen bleiben auf diesem Gerät.`],
+    ['Datenschutz', `Verantwortlich: ${CONFIG.datenschutzKontakt}. Dein Standort wird im Browser verarbeitet. Kartenausschnitt, Suchbegriffe und abgefragte Orte gehen an OpenStreetMap-Dienste (Kartenbilder, Overpass, Nominatim). „Route“ öffnet Google Maps. ${DB ? 'Eingetragene Automaten und Statusangaben werden bei Supabase gespeichert und sind für alle sichtbar. Dazu speichern wir eine zufällige Gerätekennung, keinen Namen.' : 'Eigene Einträge und Meldungen bleiben auf diesem Gerät.'}`],
     ['Daten', '© OpenStreetMap-Mitwirkende, Lizenz ODbL']].flatMap(([k, v]) => [h('dt', {}, k), h('dd', {}, v)]))];
 }
-const views = { add: addView, info: infoView };
+function settingsView() {
+  const look = Look.read();
+  const change = (part) => { Object.assign(look, part); if (!Look.save(look)) toast('Die Einstellung gilt nur, bis du die App schließt.'); };
+  const custom = look.color && !Look.colors.some(([, c]) => c.toLowerCase() === look.color.toLowerCase());
+  const picker = h('input', { id: 'owncolor', type: 'color', value: look.color || '#F59E0B', oninput: (e) => {
+    for (const r of sheet.querySelectorAll('[name=color]')) r.checked = false;
+    change({ color: e.target.value.toUpperCase() });
+  } });
+  return [head('Einstellungen', 'Gilt nur für dieses Gerät.'),
+    h('fieldset', {}, h('legend', {}, 'Design'), h('div', { className: 'seg' }, [['light', 'Hell'], ['dark', 'Dunkel'], ['auto', 'Wie Handy']].map(([v, t]) =>
+      h('label', {}, h('input', { type: 'radio', name: 'theme', value: v, checked: look.theme === v, onchange: () => change({ theme: v }) }), h('span', {}, t))))),
+    h('fieldset', {}, h('legend', {}, 'Farbe'), h('div', { className: 'dots' }, Look.colors.map(([t, c]) =>
+      h('label', {}, h('input', { type: 'radio', name: 'color', value: c, checked: !custom && look.color.toLowerCase() === c.toLowerCase(), onchange: () => { change({ color: c }); picker.value = c || '#F59E0B'; } }), h('i', { style: `background:${c || '#F59E0B'}` }), t)))),
+    h('label', { className: 'own' }, 'Eigene Farbe', picker),
+    h('button', { type: 'button', className: 'wide alt', onclick: () => { view = 'info'; render(); } }, 'Info und Impressum')];
+}
+const views = { add: addView, info: infoView, settings: settingsView };
 let drawn = 'map';
 function render() {
   drawPins(); drawPopup(); drawList(); drawStatus();
   // Formulare nicht neu zeichnen, solange jemand darin schreibt.
   if (drawn === view) return;
   drawn = view;
-  sheet.hidden = view === 'map'; $('fabs').hidden = view !== 'map'; if (view !== 'add') clearDraft();
+  sheet.hidden = view === 'map'; $('gear').hidden = view !== 'map'; $('fabs').hidden = view !== 'map'; if (view !== 'add') clearDraft();
   sheet.replaceChildren(...(views[view]?.() ?? []));
 }
 function drawPins() {
@@ -255,7 +337,7 @@ function drawPins() {
   if (view === 'add') return;
   const seen = map.getBounds().pad(0.2);
   for (const m of machines().filter((x) => seen.contains(x)).slice(0, 300)) {
-    L.marker(m, { alt: `${m.name}, ${m.works ? 'geht' : 'geht nicht'}`, title: m.name, icon: L.divIcon({ className: 'pin' + (m.works ? '' : ' no'), html: PIN, iconSize: [40, 48], iconAnchor: [20, 46] }) })
+    L.marker(m, { alt: `${m.name}, ${m.works ? 'geht' : 'geht nicht'}`, title: m.name, icon: L.divIcon({ className: 'pin' + (m.works ? '' : ' no'), html: m.works ? PIN : PIN_NO, iconSize: [40, 48], iconAnchor: [20, 46] }) })
       .on('click', () => open(m.id)).addTo(pins);
   }
 }
@@ -279,7 +361,7 @@ function open(id) {
   popup.setLatLng(m).setContent(cardView(m)).openOn(map);
   selected = id;
 }
-function closeSheet() { view = 'map'; render(); loadMachines(); }
+function closeSheet() { view = 'map'; render(); loadMachines(); loadShared(); }
 function resetFilters() {
   for (const b of $('chips').children) { filters[b.dataset.filter] = false; b.setAttribute('aria-pressed', 'false'); }
   render();
@@ -288,16 +370,40 @@ function saveMarks(next) {
   if (!store.write('af.marks', next)) { toast('Speichern ging nicht. Dein Browser erlaubt hier keinen Speicher.'); return false; }
   marks = next; render(); return true;
 }
-function toggle(m) { saveMarks({ ...marks, [m.id]: { ok: !m.works, at: new Date().toISOString() } }); }
+const onlyLocal = (id) => id.startsWith('own/');
+async function toggle(m) {
+  const ok = !m.works;
+  // Kurz vor die Angabe anderer stellen, auch wenn die Uhr dieses Geräts nachgeht.
+  const at = new Date(Math.max(Date.now(), sharedMarks[m.id] ? new Date(sharedMarks[m.id].at).getTime() + 1 : 0)).toISOString();
+  if (!saveMarks({ ...marks, [m.id]: { ok, at } }) || !DB || onlyLocal(m.id)) return;
+  try {
+    const saved = await rpc('af_mark', { p_id: m.id, p_lat: m.lat, p_lng: m.lng, p_works: ok });
+    if (marks[m.id]?.at !== at) return;
+    sharedRun++;
+    sharedMarks = { ...sharedMarks, [m.id]: { ok, at: saved } };
+    const next = { ...marks }; delete next[m.id]; saveMarks(next);
+  } catch { toast('Keine Verbindung. Die Änderung gilt nur auf diesem Gerät.'); }
+}
 function markGone(m) {
-  const before = marks[m.id];
-  if (!saveMarks({ ...marks, [m.id]: { ok: false, gone: true, at: new Date().toISOString() } })) return;
-  toast('Automat ausgeblendet.', 'Rückgängig', () => {
-    const next = { ...marks }; if (before) next[m.id] = before; else delete next[m.id];
-    saveMarks(next);
+  if (!store.write('af.hidden', [...hidden, m.id])) { toast('Speichern ging nicht. Dein Browser erlaubt hier keinen Speicher.'); return; }
+  hidden = [...hidden, m.id]; render();
+  const report = (gone) => DB && !onlyLocal(m.id) ? rpc('af_gone', { p_id: m.id, p_lat: m.lat, p_lng: m.lng, p_gone: gone, p_key: deviceKey }).then(() => true, () => false) : Promise.resolve(true);
+  const sent = report(true);
+  toast(DB ? 'Bei dir ausgeblendet. Ab zwei Meldungen verschwindet er für alle.' : 'Automat ausgeblendet.', 'Rückgängig', async () => {
+    hidden = hidden.filter((id) => id !== m.id); store.write('af.hidden', hidden); render();
+    await sent; await report(false); loadShared();
   });
 }
-function removeOwn(id) {
+async function removeOwn(id) {
+  if (!onlyLocal(id)) {
+    const m = shared.get(id);
+    try { if (!await rpc('af_delete', { p_id: id, p_key: deviceKey })) throw new Error('not deleted'); } catch { toast('Löschen hat nicht geklappt. Versuche es noch einmal.'); return; }
+    sharedRun++; shared.delete(id); render();
+    toast('Eintrag für alle gelöscht.', 'Rückgängig', async () => {
+      try { await shareMachine(m); render(); } catch { own = [...own, { ...m, id: 'own/' + Date.now() }]; store.write('af.own', own); render(); toast('Keine Verbindung. Vorerst nur auf diesem Gerät.'); }
+    });
+    return;
+  }
   const gone = own.find((m) => m.id === id), next = own.filter((m) => m.id !== id);
   if (!store.write('af.own', next)) { toast('Löschen ging nicht.'); return; }
   own = next; render();
@@ -315,6 +421,7 @@ function startAdd() {
   map.closePopup(popup); listOpen = false; view = 'add'; render();
   moveTo(origin(), Math.max(map.getZoom(), me ? 16 : 0));
 }
+function openSettings() { map.closePopup(popup); listOpen = false; view = 'settings'; render(); }
 
 /* ---------- Standort ---------- */
 let watching = null, wantCenter = false;
@@ -340,6 +447,7 @@ function locate(byUser) {
 /* ---------- Bedienung ---------- */
 $('locate').addEventListener('click', () => locate(true));
 $('add').addEventListener('click', startAdd);
+$('gear').addEventListener('click', openSettings);
 $('info').addEventListener('click', () => { listOpen = false; view = 'info'; render(); });
 $('listbtn').addEventListener('click', () => { map.closePopup(popup); listOpen = !listOpen; render(); });
 $('chips').addEventListener('click', (e) => {
@@ -359,9 +467,13 @@ $('search').addEventListener('submit', async (e) => {
 let moveTimer;
 map.on('moveend', () => {
   if (view === 'add') return;
-  clearTimeout(moveTimer); moveTimer = setTimeout(() => loadMachines(), 500);
+  clearTimeout(moveTimer); moveTimer = setTimeout(() => { loadMachines(); loadShared(); }, 500);
 });
 map.on('click', (e) => { if (view === 'add') placeDraft(e.latlng); else if (selected != null) map.closePopup(popup); else if (listOpen) { listOpen = false; render(); } });
-addEventListener('online', () => { if (load === 'error') loadMachines(true); });
+addEventListener('online', () => { if (load === 'error') loadMachines(true); loadShared(); });
+// Neue Einträge anderer kommen auch ohne Verschieben der Karte an.
+setInterval(() => { if (!document.hidden && view === 'map') loadShared(); }, 60000);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) loadShared(); });
 loadMachines();
+loadShared();
 locate(false);
